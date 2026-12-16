@@ -1,13 +1,7 @@
-__pycache__/
-.superpowers/
-*.db
-.pytest_cache/
-college-timetable/tests/data/*.xlsx
 *.db
 *.db.result.json
 *.pdf
 tests/data/*.xlsx
-college-timetable/tests/data/*.xlsx
 *Load*Distribution*.xlsx
 *Faculty*Sheet*.xlsx
 *CR*MPSTME*.xlsx
