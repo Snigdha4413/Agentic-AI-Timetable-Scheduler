@@ -1,0 +1,12 @@
+*.db
+*.db.result.json
+*.pdf
+tests/data/*.xlsx
+*Load*Distribution*.xlsx
+*Faculty*Sheet*.xlsx
+*CR*MPSTME*.xlsx
+*Lab*MPSTME*.xlsx
+inputs.xlsx
+timetable_outputs*
+.DS_Store
+__pycache__/
