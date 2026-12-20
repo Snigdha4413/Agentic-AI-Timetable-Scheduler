@@ -9,7 +9,7 @@ def _book(frames):
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xl:
         for k, v in frames.items():
-            v.to_excel(xl, k, index=False)
+            v.to_excel(xl, sheet_name=k, index=False)
     buf.seek(0)
     return buf
 

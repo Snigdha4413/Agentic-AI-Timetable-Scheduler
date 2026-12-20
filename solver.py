@@ -707,6 +707,12 @@ def improve(p, b, seconds=60, workers=8, seed=0, progress=None):
         if s["id"] in b.time and not p.is_fixed(s):      # locked and elective classes stay put
             g = p.groups[s["group"]]
             by_dept[g["dept"], g["year"]].append(s)        # one year of one department
+    from validate import score                        # same number the tests and the report use
+
+    def penalty():
+        return score(p, to_rows(p, b.time, b.room))["penalty"]
+
+    current = penalty()
     results = []
     share = max(2.0, seconds / max(1, len(by_dept)))
     for (dept, year), ss in sorted(by_dept.items(), key=lambda kv: -len(kv[1])):
@@ -722,6 +728,15 @@ def improve(p, b, seconds=60, workers=8, seed=0, progress=None):
                 for s in ss:
                     if s["id"] in b.time:
                         b.remove(s["id"])
+        if ok:                                        # out of time, CP-SAT can return a worse answer
+            after = penalty()
+            if after > current:
+                for s in ss:
+                    if s["id"] in b.time:
+                        b.remove(s["id"])
+                ok = False
+            else:
+                current = after
         if not ok:
             for s in ss:
                 (d, h), r = old[s["id"]]
