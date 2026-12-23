@@ -13,7 +13,7 @@ import streamlit as st
 st.set_page_config(page_title="MPSTME Timetable", page_icon="🗓️", layout="wide")
 
 try:                                                      # hosted: secrets -> environment
-    for _k in ("DATABASE_URL", "ADMIN_EMAIL", "ADMIN_PASSWORD"):
+    for _k in ("DATABASE_URL", "ADMIN_EMAIL", "ADMIN_PASSWORD", "GEMINI_API_KEY", "GEMINI_MODEL"):
         if _k in st.secrets and not os.environ.get(_k):
             os.environ[_k] = str(st.secrets[_k])
 except Exception:
@@ -21,6 +21,7 @@ except Exception:
 
 import agents
 import auth
+import chatbot
 import report
 import suggest
 import db
@@ -117,7 +118,7 @@ inbox = sync.process_inbox(engine)                        # apply any waiting sh
 
 PAGES = ["Find a room", "Timetables", "Bookings"]
 if auth.can(role, "import"):
-    PAGES += ["Data", "Generate timetable", "Edit timetable", "Report", "Users"]
+    PAGES += ["Assistant", "Data", "Generate timetable", "Edit timetable", "Report", "Users"]
 with st.sidebar:
     st.markdown("### MPSTME Timetable")
     st.caption(semester.label(semester.get(engine)))
@@ -289,6 +290,26 @@ def page_bookings():
         if st.button("Cancel this booking"):
             ok, msg = finder.cancel(engine, pick["booking_key"], user["email"], auth.can(role, "cancel_any"))
             flash(msg, "success" if ok else "error")
+
+
+# ------------------------------------------------------------------ assistant (admin)
+def page_assistant():
+    header("Assistant", "Ask about teachers, rooms and class schedules.")
+    if "assistant_messages" not in S:
+        S.assistant_messages = []
+    for message in S.assistant_messages:
+        with st.chat_message(message["role"]):
+            st.write(message["content"])
+    prompt = st.chat_input("Ask the timetable assistant")
+    if prompt:
+        S.assistant_messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.write(prompt)
+        with st.chat_message("assistant"):
+            with st.spinner("Checking the timetable..."):
+                answer = chatbot.respond(engine, prompt, date.today())
+            st.write(answer)
+        S.assistant_messages.append({"role": "assistant", "content": answer})
 
 
 # ------------------------------------------------------------------ data (admin)
@@ -1139,5 +1160,5 @@ def page_users():
 
 
 {"Find a room": page_find, "Timetables": page_timetables, "Bookings": page_bookings,
- "Data": page_data, "Generate timetable": page_generate, "Edit timetable": page_edit,
+ "Assistant": page_assistant, "Data": page_data, "Generate timetable": page_generate, "Edit timetable": page_edit,
  "Report": page_report, "Users": page_users}[page]()

@@ -10,3 +10,4 @@ inputs.xlsx
 timetable_outputs*
 .DS_Store
 __pycache__/
+.streamlit/secrets.toml
