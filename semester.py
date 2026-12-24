@@ -72,7 +72,7 @@ def archive(engine, user="admin") -> int | None:
     sem = get(engine)
     with engine.begin() as c:
         aid = c.execute(insert(db.archives).values(
-            label=label(sem), created_at=datetime.now(), created_by=user,
+            label=label(sem), created_at=db.now(), created_by=user,
             rows_json=rows.to_json(orient="records"))).inserted_primary_key[0]
     db.log(engine, user, "archive", f"{label(sem)}: {len(rows)} cells")
     return aid

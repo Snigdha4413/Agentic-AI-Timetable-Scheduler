@@ -43,7 +43,7 @@ def apply_edit(engine, e):
     if day is None or hour not in BOOK_HOURS:
         return "rejected", "The edited cell is not inside a timetable grid."
     rid = room["id"]
-    year = (e["at"] or datetime.now()).year if not isinstance(e["at"], str) else int(str(e["at"])[:4])
+    year = (e["at"] or db.now()).year if not isinstance(e["at"], str) else int(str(e["at"])[:4])
     kind, dates = importer.classify_cell(e["new_text"], year, day)
     text = re.sub(r"\s+", " ", str(e["new_text"] or "")).strip()
     here = db.q(engine, "select id, source, label from placements where room_id=:r and day=:d and hour=:h",
@@ -101,7 +101,7 @@ def apply_edit(engine, e):
     with engine.begin() as c:
         c.execute(insert(db.bookings), [
             dict(room_id=rid, date=d, hour=hour, purpose=importer._purpose(text), booked_by=who,
-                 department=None, created_at=datetime.now(), booking_key=f"sheet-{rid}-{d}-{hour}")
+                 department=None, created_at=db.now(), booking_key=f"sheet-{rid}-{d}-{hour}")
             for d in dates])
     return "applied", f"Booked for {', '.join(f'{d:%d %b}' for d in dates)}."
 
@@ -125,7 +125,7 @@ def process_inbox(engine):
 def add_edit(engine, sheet, room, day, hour, old_text, new_text, editor):
     """What the sheet script does over the database's REST API; also handy for tests."""
     with engine.begin() as c:
-        c.execute(insert(db.sheet_edits).values(at=datetime.now(), sheet=sheet, room=room, day=day,
+        c.execute(insert(db.sheet_edits).values(at=db.now(), sheet=sheet, room=room, day=day,
                                                 hour=hour, old_text=old_text, new_text=new_text,
                                                 editor=editor, status="pending"))
 

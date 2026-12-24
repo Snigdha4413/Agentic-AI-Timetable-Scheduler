@@ -177,7 +177,7 @@ def lock(engine, keys, user="admin"):
         d, h = b.time[sid]
         rows.append(dict(group_code=p.groups[s["group"]]["code"], subject=s["subject"],
                          teacher=p.teachers[s["teacher"]]["name"], n=s["n"], day=d, hour=h,
-                         room=_room_name(p, b.room[sid]), locked_by=user, at=datetime.now()))
+                         room=_room_name(p, b.room[sid]), locked_by=user, at=db.now()))
     if rows:
         with engine.begin() as c:
             c.execute(insert(db.locks), rows)

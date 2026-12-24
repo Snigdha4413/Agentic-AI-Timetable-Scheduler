@@ -104,7 +104,7 @@ def book(engine, room, on, start_hour, duration, department, purpose, user):
             c.execute(insert(db.bookings), [
                 dict(room_id=rid, date=on, hour=h, department=department,
                      purpose=purpose.strip()[:300], booked_by=user, booking_key=key,
-                     created_at=datetime.now()) for h in hours])
+                     created_at=db.now()) for h in hours])
     except IntegrityError:
         return False, f"{room} was just booked by someone else. Search again for alternatives."
     db.log(engine, user, "book", f"{room} {on} {start_hour}:00 x{duration}h: {purpose}")

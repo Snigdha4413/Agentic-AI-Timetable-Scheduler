@@ -10,7 +10,11 @@ def _missing_google_genai():
     return "The chatbot is unavailable because the google-genai SDK is not installed."
 
 
-def respond(engine, prompt: str, today: date) -> str:
+def model_name() -> str:
+    return os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"      # gemini-2.0-flash was shut down in June 2026
+
+
+def respond(engine, prompt: str, today: date, history=()) -> str:
     """Send one admin prompt to Gemini with read-only timetable tools."""
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -23,7 +27,7 @@ def respond(engine, prompt: str, today: date) -> str:
         return _missing_google_genai()
 
     chat_tools.set_engine(engine)
-    model = os.environ.get("GEMINI_MODEL") or "gemini-2.0-flash"
+    model = model_name()
     system = (
         "You are an admin timetable assistant. Use only the provided read-only functions "
         "for timetable facts. Never generate or execute SQL and never change data. "
@@ -39,7 +43,9 @@ def respond(engine, prompt: str, today: date) -> str:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model=model,
-            contents=prompt,
+            contents=[types.Content(role="user" if m["role"] == "user" else "model",
+                                    parts=[types.Part(text=m["content"])]) for m in list(history)[-8:]]
+            + [types.Content(role="user", parts=[types.Part(text=prompt)])],
             config=types.GenerateContentConfig(
                 system_instruction=system,
                 tools=[
@@ -49,6 +55,9 @@ def respond(engine, prompt: str, today: date) -> str:
                     chat_tools.free_rooms,
                     chat_tools.room_schedule,
                     chat_tools.class_schedule,
+                    chat_tools.timetable_status,
+                    chat_tools.sheet_changes,
+                    chat_tools.substitutes,
                 ],
             ),
         )

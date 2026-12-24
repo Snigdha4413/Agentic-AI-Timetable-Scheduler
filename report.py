@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import date
 
 import check_timetable
+import db
 import editor
 import solver
 import validate
@@ -125,7 +126,7 @@ def pdf(engine, college="MPSTME", semester="", department=None):
     L, R = r["load"], r["rules"]
     story = [Paragraph(f"{college} timetable report {semester}".strip()
                        + (f" · {department}" if department else ""), st["Title"]),
-             Paragraph(f"Generated {date.today():%d %b %Y}", st["Normal"]), Spacer(1, 4 * mm),
+             Paragraph(f"Generated {db.today():%d %b %Y}", st["Normal"]), Spacer(1, 4 * mm),
              Paragraph(f"<b>Load:</b> {L['divisions']} divisions, {L['batches']} lab/tutorial batches, "
                        f"{L['teachers']} teachers ({L['core']} full-time, {L['tba']} TBA, {L['visiting']} visiting), "
                        f"{L['rooms']} rooms, {L['hours']} class hours a week.", st["Normal"]),

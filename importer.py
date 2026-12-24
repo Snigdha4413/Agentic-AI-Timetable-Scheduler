@@ -43,6 +43,8 @@ class ImportResult:
     dated: list = field(default_factory=list)        # room, date, hour, purpose
     unresolved: list = field(default_factory=list)   # room, day, hour, text
     notes: list = field(default_factory=list)
+    grid: dict = field(default_factory=dict)         # (room, day, hour) -> the cell's text, as typed
+    cells: dict = field(default_factory=dict)        # (room, day, hour) -> (tab, row, column)
 
 
 def guess_departments(label):
@@ -110,6 +112,34 @@ def _dates_in(text, year):
     return sorted(set(out)), complete
 
 
+WHOLE_TERM = re.compile(r"\b(?:full|entire|whole|all)\s+sem[a-z]*\b", re.I)      # semester, "semister", "sem"
+
+
+def _span(text, year, day):
+    """'from 14 to 18 Dec', '14-18 December', 'full October' -> the dates in it that fall on `day`
+    (the tab or column the cell is in), or None if the text is not such a span."""
+    if not day:
+        return None
+    m = re.search(r"(?<![\d./:])(\d{1,2})(?:st|nd|rd|th)?\s*(?:to|till|until|-|–)\s*"
+                  r"(\d{1,2})(?:st|nd|rd|th)?\s*(?:of\s+)?([A-Za-z]{3,})", text, re.I)
+    if m and _month(m.group(3)):
+        a, b, mm = int(m.group(1)), int(m.group(2)), _month(m.group(3))
+    else:
+        m = re.search(r"\b(?:full|entire|whole)\s+(?:month\s+of\s+)?([A-Za-z]{3,})", text, re.I)
+        if not m or not _month(m.group(1)):
+            return None
+        a, b, mm = 1, 31, _month(m.group(1))
+    out = []
+    for d in range(a, b + 1):
+        try:
+            x = date(year, mm, d)
+        except ValueError:
+            break
+        if DAYS[x.weekday()] == day:
+            out.append(x)
+    return out or None
+
+
 def classify_cell(value, year, day=None):
     """-> (kind, dates) where kind is empty | code | dated | unresolved."""
     if value is None:
@@ -121,6 +151,11 @@ def classify_cell(value, year, day=None):
         return "code", []
     if re.search(r"\bevery\b", text, re.I):          # "booked on every saturday"
         return "code", []
+    if WHOLE_TERM.search(text):                      # "booked for the entire semester"
+        return "code", []
+    span = _span(text, year, day)
+    if span:
+        return "dated", span
     dates, complete = _dates_in(text, year)
     if not dates or not complete:
         return "unresolved", []
@@ -134,9 +169,12 @@ def _purpose(text):
     return (m.group(1) if m else text).strip()[:300]
 
 
-def _file_cell(res, room, day, hour, value, year):
+def _file_cell(res, room, day, hour, value, year, where=None):
     text = re.sub(r"\s+", " ", str(value)).strip() if value is not None else ""
     kind, dates = classify_cell(value, year, day)
+    res.cells[room, day, hour] = where
+    if kind != "empty":
+        res.grid[room, day, hour] = text
     if kind == "code":
         res.weekly.append({"room": room, "day": day, "hour": hour, "label": text[:200]})
     elif kind == "dated":
@@ -155,7 +193,7 @@ def _floor(text):
 
 def _year_from(path, default=None):
     m = re.search(r"(20\d\d)", str(getattr(path, "name", path)))
-    return int(m.group(1)) if m else (default or datetime.now().year)
+    return int(m.group(1)) if m else (default or db.now().year)
 
 
 def _open(path):
@@ -196,7 +234,7 @@ def parse_classrooms(path, year=None):
                     "owner_label": owner, "lab_type": None}
             for r, h in hours.items():
                 if h is not None:
-                    _file_cell(res, name, day, h, ws.cell(r, c).value, year)
+                    _file_cell(res, name, day, h, ws.cell(r, c).value, year, (tab, r, c))
     res.rooms = list(seen.values())
     if "CR details" in wb.sheetnames:
         listed = {str(r[0].value).strip() for r in wb["CR details"].iter_rows(min_col=2, max_col=5)
@@ -294,7 +332,7 @@ def parse_labs(path, year=None):
                     if h is None:
                         break
                     for c, d in day_cols.items():
-                        _file_cell(res, name, d, h, val(r, c), year)
+                        _file_cell(res, name, d, h, val(r, c), year, (ws.title, r, c))
     res.rooms = list(seen.values())
     return res
 
@@ -351,7 +389,7 @@ def load_into_db(engine, result, user="import"):
                 rows.append(dict(room_id=key[0], day=u["day"], hour=u["hour"],
                                  label="CHECK: " + u["text"][:190], source="unresolved"))
         if rows:
-            c.execute(insert(db.placements), rows)
+            db.insert_rows(c, db.placements, rows)
         booked = {(b.room_id, b.date, b.hour) for b in c.execute(
             select(db.bookings.c.room_id, db.bookings.c.date, db.bookings.c.hour))}
         new = []
@@ -363,10 +401,10 @@ def load_into_db(engine, result, user="import"):
             booked.add(key)
             new.append(dict(room_id=key[0], date=d["date"], hour=d["hour"],
                             purpose=d["purpose"], booked_by="sheet import",
-                            department=None, created_at=datetime.now(),
+                            department=None, created_at=db.now(),
                             booking_key=f"sheet-{key[0]}-{d['date']}"))
             counts["dated"] += 1
         if new:
-            c.execute(insert(db.bookings), new)
+            db.insert_rows(c, db.bookings, new)
     db.log(engine, user, "import", counts)
     return counts

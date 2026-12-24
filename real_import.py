@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 import openpyxl
-from sqlalchemy import delete, insert, select
+from sqlalchemy import bindparam, delete, insert, select
 
 import db
 import importer
@@ -1210,11 +1210,11 @@ def save(engine, data, user="import"):
         c.execute(delete(db.department_rooms))
         # rooms
         have = {r.name: r.id for r in c.execute(select(db.rooms.c.id, db.rooms.c.name))}
-        for r in data.rooms:
-            if r["name"] in have:
-                c.execute(db.rooms.update().where(db.rooms.c.id == have[r["name"]]).values(**r))
-            else:
-                have[r["name"]] = c.execute(insert(db.rooms).values(**r)).inserted_primary_key[0]
+        old = [dict(r, _id=have[r["name"]]) for r in data.rooms if r["name"] in have]
+        if old:
+            c.execute(db.rooms.update().where(db.rooms.c.id == bindparam("_id")), old)
+        new = [r for r in data.rooms if r["name"] not in have]
+        have.update(zip((r["name"] for r in new), db.insert_ids(c, db.rooms, new)))
         # departments
         dept_ids = {d.name: d.id for d in c.execute(select(db.departments.c.id, db.departments.c.name))}
 
@@ -1225,61 +1225,56 @@ def save(engine, data, user="import"):
                 dept_ids[name] = c.execute(insert(db.departments).values(name=name)).inserted_primary_key[0]
             return dept_ids[name]
 
-        for room, depts in data.room_depts.items():
-            for dname in sorted(depts):
-                c.execute(insert(db.department_rooms).values(department_id=dept(dname), room_id=have[room]))
+        db.insert_rows(c, db.department_rooms, [dict(department_id=dept(dname), room_id=have[room])
+                                         for room, depts in data.room_depts.items() for dname in sorted(depts)])
         # classes
         gid = {}
-        for g in sorted(data.groups, key=lambda g: g["parent"] is not None):
-            gid[g["code"]] = c.execute(insert(db.class_groups).values(
+        for batch in (False, True):                                # divisions first, then their batches
+            gs = [g for g in data.groups if (g["parent"] is not None) == batch]
+            gid.update(zip((g["code"] for g in gs), db.insert_ids(c, db.class_groups, [dict(
                 code=g["code"], department_id=dept(g["dept"]), programme=g["programme"], year=g["year"],
-                size=g["size"], parent_id=gid.get(g["parent"]))).inserted_primary_key[0]
+                size=g["size"], parent_id=gid.get(g["parent"])) for g in gs])))
         days = ",".join(DAYS)                                      # weekends only matter for visiting faculty
-        for g in data.groups:
-            if not g["parent"]:
-                c.execute(insert(db.group_prefs).values(group_id=gid[g["code"]], days_on_campus=days,
-                                                        saturday_ok=None, hard=False))
-        for code, room, level in data.group_rooms:
-            c.execute(insert(db.group_rooms).values(group_id=gid[code], room_id=have[room], level=level))
+        db.insert_rows(c, db.group_prefs, [dict(group_id=gid[g["code"]], days_on_campus=days, saturday_ok=None,
+                                         hard=False) for g in data.groups if not g["parent"]])
+        db.insert_rows(c, db.group_rooms, [dict(group_id=gid[code], room_id=have[room], level=level)
+                                    for code, room, level in data.group_rooms])
         # teachers
         tid = {}
         fixed_teachers = {f["teacher"] for f in data.fixed if f["teacher"]}
         for name in fixed_teachers - set(data.teachers):
             data.teachers[name] = dict(dept=None, kind="open elective", off=set(), note="open elective only")
+        tid.update(zip(data.teachers, db.insert_ids(c, db.teachers, [
+            dict(name=name[:100], department_id=dept(t["dept"])) for name, t in data.teachers.items()])))
+        prefs = []
         for name, t in data.teachers.items():
-            tid[name] = c.execute(insert(db.teachers).values(
-                name=name[:100], department_id=dept(t["dept"]))).inserted_primary_key[0]
             off_days = [d for d in DAYS if all((d, h) in t["off"] for h in TT_HOURS)]
             hours = sorted(f"{d}-{h}" for d, h in t["off"] if d not in off_days)
-            c.execute(insert(db.teacher_prefs).values(
-                teacher_id=tid[name], unavailable_days=",".join(off_days),
-                unavailable_hours=",".join(hours)[:4000], kind=t["kind"], note=t.get("note", "")[:300]))
+            prefs.append(dict(teacher_id=tid[name], unavailable_days=",".join(off_days),
+                              unavailable_hours=",".join(hours), kind=t["kind"], note=t.get("note", "")[:300]))
+        db.insert_rows(c, db.teacher_prefs, prefs)
         # teaching load
-        lid = {}
-        for i, l in enumerate(data.load):
-            lid[i] = c.execute(insert(db.teaching_load).values(
-                group_id=gid[l["group"]], subject=l["subject"][:100], teacher_id=tid[l["teacher"]],
-                hours=l["hours"], kind=l["kind"], lab_type=None, block=l.get("block"),
-                students=l.get("students"), service_dept_id=dept(l.get("service")))).inserted_primary_key[0]
-        for i, code in data.members:
-            c.execute(insert(db.elective_members).values(load_id=lid[i], group_id=gid[code]))
+        lid = db.insert_ids(c, db.teaching_load, [dict(
+            group_id=gid[l["group"]], subject=l["subject"][:100], teacher_id=tid[l["teacher"]],
+            hours=l["hours"], kind=l["kind"], lab_type=None, block=l.get("block"),
+            students=l.get("students"), service_dept_id=dept(l.get("service"))) for l in data.load])
+        db.insert_rows(c, db.elective_members, [dict(load_id=lid[i], group_id=gid[code]) for i, code in data.members])
         # open electives: classes kept free, rooms and teachers taken
-        seen = set()
+        free = {}
         for r in data.reserved:
-            key = (r["group"], r["day"], r["hour"])
-            if key not in seen:
-                seen.add(key)
-                c.execute(insert(db.reserved).values(group_id=gid[r["group"]], day=r["day"], hour=r["hour"],
-                                                     label=r["label"]))
-        taken = set()
+            free.setdefault((r["group"], r["day"], r["hour"]), r["label"])
+        db.insert_rows(c, db.reserved, [dict(group_id=gid[g], day=d, hour=h, label=(label or "")[:120])
+                                 for (g, d, h), label in free.items()])
+        taken, fixed = set(), []
         for f in data.fixed:
             if not f["room"] or (f["room"], f["day"], f["hour"]) in taken:
                 continue
             taken.add((f["room"], f["day"], f["hour"]))
-            c.execute(insert(db.placements).values(
+            fixed.append(dict(
                 room_id=have[f["room"]], day=f["day"], hour=f["hour"], teacher_id=tid.get(f["teacher"]),
                 subject=f["label"].split(": ", 1)[-1].split(" · ")[0][:100], label=f["label"][:200],
                 kind="lecture", source="fixed"))
+        db.insert_rows(c, db.placements, fixed)
     for k, v in (("lunch_years", 2), ("room_rule", "own"), ("sunday_mode", "only_when_needed"),
                  ("seat_tolerance", SEAT_TOLERANCE), ("teacher_max_daily", TEACHER_MAX_DAILY),
                  ("teacher_max_run", TEACHER_MAX_RUN), ("tba_days", TBA_DAYS)):
@@ -1339,7 +1334,7 @@ def save_visiting(engine, rows, user="admin"):
     with engine.begin() as c:
         c.execute(delete(db.visiting))
         if rows:
-            c.execute(insert(db.visiting), [dict(r, added_by=user, at=datetime.now()) for r in rows])
+            c.execute(insert(db.visiting), [dict(r, added_by=user, at=db.now()) for r in rows])
     return apply_visiting(engine, user)
 
 

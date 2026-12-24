@@ -13,10 +13,36 @@ A central, sign-in protected app for the timetable committee:
 
 The original small-scale demo is untouched in `../scheduling-app-pirate/`.
 
+## New in this version
+
+| | Before | Now |
+|---|---|---|
+| Real even-semester load (4,214 h a week) | 83% from the Generate button; 4,212 h after the full 7.5 min chain | **4,214 h in about 80 s** |
+| Hours in other departments' rooms | 898 h, 128 department-room pairs | **about 430-455 h, 44-48 pairs** |
+| Borrowed rooms | approved in batches of suggestions | one list, approve or refuse each |
+| Load sheet changes | import again, timetable wiped | preview, then only the affected classes move |
+| College workbooks | upload by hand | linked; only changed cells are handled |
+| Hosted Postgres | did not start with current SQLAlchemy | tested end to end |
+| Undo | none | last 30 published versions |
+
+Measured on the committee's four workbooks, 2 cores, 90 s setting, three random seeds. Both checkers report no
+violation. The rooms allocated to each department can hold at most 3,942 h, so at least 272 h must be borrowed.
+
+| File | Does |
+|---|---|
+| `fullload.py` | the full-load engine: `place`, `repair`, `own_room_ceiling` |
+| `versions.py` | publish, undo, staged updates from the sheets |
+| `livesheets.py` | reads the college's Drive workbooks and finds what changed |
+| `mirror.py` | the timetable in the college's own Excel layout |
+| `sync_job.py`, `.github/workflows/sync.yml` | checks the workbooks on a timer |
+| `move_to_postgres.py` | copies a local `college.db` to the hosted database |
+| `run_full_load.py` | the whole chain from the command line |
+
+Sections below that describe `run_max_load.py` and its stages are about the older chain, kept for comparison.
+
 ## Run it on your computer
 
 ```bash
-cd college-timetable
 pip install -r requirements.txt
 streamlit run app.py
 ```
@@ -269,8 +295,8 @@ come from made-up teaching loads on a 2-core machine; real loads will differ.
 
 ## Limits to know about
 
-- The generator has not been run on a real MPSTME teaching load; none
-  exists in the two workbooks.
+- In the even-semester sheets, 1,887 of 4,214 hours have no named teacher (TBA). Clashes for those people
+  cannot be checked until they are named.
 - The canteen limit is reported against, not optimised for.
 - Which department owns which room is guessed from the labels in the
   workbooks until a `DepartmentRooms` tab is uploaded.
@@ -278,8 +304,7 @@ come from made-up teaching loads on a 2-core machine; real loads will differ.
   week until an admin clears them under Data > Needs checking.
 - Publishing a generated timetable replaces the weekly classes imported
   from the sheets.
-- Live Google Sheet sync needs a hosted database (see SETUP.md); it has
-  been tested here only by simulating the sheet's edits.
+- The live link was tested with real copies of the college's workbooks, but not yet through Google itself.
 
 ## Files
 
@@ -302,7 +327,7 @@ auth.py           sign-in and roles
 sync.py           sheet edit inbox and re-upload diff
 sheet_script.gs   script to paste into the Google Sheet
 theme.py          blue, red and black styling
-tests/            98 tests; run with: python -m pytest tests
+tests/            165 tests; run with: python -m pytest tests
 ```
 
 ## OR-Tools will not load on Windows

@@ -101,7 +101,7 @@ def approve(engine, pairs, user):
         for dept, room in pairs:
             if (dept, room) not in have:
                 c.execute(insert(db.room_loans).values(department_id=dept, room_id=room,
-                                                       approved_by=user, at=datetime.now()))
+                                                       approved_by=user, at=db.now()))
     db.log(engine, user, "approve room loan", pairs)
 
 

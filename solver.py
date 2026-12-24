@@ -282,7 +282,7 @@ def load_problem(engine, today=None):
     p.seat_slack = float(db.get_setting(engine, "seat_tolerance", 0) or 0) / 100
     for r in p.rooms:
         r["fit"] = seats(r, p.seat_slack)
-    today = today or date.today()
+    today = today or db.today()
     for r in db.q(engine, "select room_id, date, hour from bookings"):
         d = r["date"] if isinstance(r["date"], date) else date.fromisoformat(str(r["date"])[:10])
         if d >= today:

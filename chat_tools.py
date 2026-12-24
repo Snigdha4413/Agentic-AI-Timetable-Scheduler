@@ -277,3 +277,55 @@ def class_schedule(
                 cells.append({"time": str(hour_label), "details": str(text)})
     return {"ok": True, "class": row["code"], "date": on.isoformat(),
             "weekday": day, "schedule": cells}
+
+
+def timetable_status() -> dict:
+    """How complete the live timetable is: hours placed, classes with no place yet, and any rule broken."""
+    import solver
+    import validate
+    import versions
+    engine = _get_engine()
+    p, rows = solver.load_problem(engine), versions.live_rows(engine)
+    have = {r["session_key"] for r in rows}
+    waiting = [f"{p.groups[s['group']]['code']} {s['subject']}" for s in p.sessions if p.key_of(s) not in have]
+    return {"hours_placed": len(rows), "hours_needed": sum(s["dur"] for s in p.sessions),
+            "classes_without_a_place": waiting[:40], "how_many_without_a_place": len(waiting),
+            "problems": validate.audit(p, rows)[:10]}
+
+
+def sheet_changes(limit: int = 20) -> dict:
+    """The latest edits that arrived from the college's linked workbooks, and whether each was applied."""
+    engine = _get_engine()
+    rows = db.q(engine, "select at, sheet, room, day, hour, new_text, status, note from sheet_edits "
+                        "order by id desc limit :n", n=max(1, min(int(limit), 50)))
+    links = db.q(engine, "select kind, name, status, note, checked_at from sheet_links")
+    return {"workbooks": [{k: str(v) for k, v in r.items()} for r in links],
+            "edits": [{k: str(v) for k, v in r.items()} for r in rows]}
+
+
+def substitutes(teacher: str, day: str, hour: int) -> dict:
+    """Who could stand in for a teacher at a weekday (Mon..Sun) and start hour: teachers of the same
+    department with no class then, those already on campus that day first."""
+    engine = _get_engine()
+    match = _teacher_match(engine, teacher)
+    if not match["found"]:
+        return match
+    import solver
+    p = solver.load_problem(engine)
+    me, day, hour = match["row"]["id"], str(day)[:3].title(), int(hour)
+    if day not in DAYS:
+        return {"found": False, "reason": "Give the day as Mon to Sun."}
+    busy = {}
+    for r in db.q(engine, "select teacher_id, hour from placements where day=:d and teacher_id is not null", d=day):
+        busy.setdefault(r["teacher_id"], set()).add(r["hour"])
+    out = []
+    for t, v in p.teachers.items():
+        if t == me or v["dept"] != p.teachers[me]["dept"] or v["name"].startswith("TBA"):
+            continue
+        hours = busy.get(t, set())
+        if hour in hours or not p.teacher_free(t, day, hour) or not solver.teacher_day_ok(p, hours | {hour}):
+            continue
+        out.append({"teacher": v["name"], "on_campus_that_day": bool(hours), "hours_that_day": len(hours)})
+    out.sort(key=lambda x: (not x["on_campus_that_day"], x["hours_that_day"], x["teacher"]))
+    return {"found": True, "for": match["row"]["name"], "day": day, "hour": hour, "free_colleagues": out[:12],
+            "note": "Free and in the same department. Whether they can teach the subject is not on file."}

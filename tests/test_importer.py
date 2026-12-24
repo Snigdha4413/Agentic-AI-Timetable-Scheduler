@@ -50,7 +50,8 @@ def test_classrooms(cr):
     assert wk[("E.CR.404", "Mon", 16)] == "OE-1 IGIS"
     assert any(d["room"] == "E.CR.108" and d["date"] == date(2026, 10, 26) and d["hour"] == 8
                for d in cr.dated)
-    assert any("full October" in u["text"] and u["room"] == "E.CR.108" for u in cr.unresolved)
+    october = {d["date"] for d in cr.dated if "full October" in d["text"] and d["room"] == "E.CR.108"}
+    assert len(october) >= 4 and {d.month for d in october} == {10}      # every such weekday in October
     note = next(n for n in cr.notes if "different rooms" in n)
     assert "Only in CR details: E.CR.304" in note and "E.CR.101" in note.split("Only in day tabs:")[1]
 

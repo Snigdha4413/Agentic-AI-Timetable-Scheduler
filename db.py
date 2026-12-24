@@ -5,14 +5,24 @@ Unique indexes on (room, day, hour) and (room, date, hour) are what make a
 double booking impossible, whoever is clicking and however fast.
 """
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 from sqlalchemy import (Boolean, Column, Date, DateTime, ForeignKey, Integer,
-                        MetaData, String, Table, Text, UniqueConstraint,
+                        LargeBinary, MetaData, String, Table, Text, UniqueConstraint,
                         create_engine, delete, insert, inspect, text)
 
 md = MetaData()
+INDIA = timezone(timedelta(hours=5, minutes=30))
+
+
+def now():
+    """The time in India, wherever the app is hosted (cloud servers run on UTC)."""
+    return datetime.now(INDIA).replace(tzinfo=None)
+
+
+def today():
+    return now().date()
 
 rooms = Table(
     "rooms", md,
@@ -135,7 +145,7 @@ teacher_prefs = Table(
     "teacher_prefs", md,
     Column("teacher_id", ForeignKey("teachers.id"), primary_key=True),
     Column("unavailable_days", String(40)),              # "Sat" ; never broken
-    Column("unavailable_hours", String(200)),            # "Mon-8,Mon-9" ; never broken
+    Column("unavailable_hours", Text),            # "Mon-8,Mon-9" ; never broken
     Column("max_days", Integer),
     Column("preferred", String(12)),                     # morning | afternoon | blank
     Column("hard", Boolean, default=False),
@@ -183,7 +193,8 @@ users = Table(
     Column("email", String(120), unique=True, nullable=False),
     Column("pw_hash", String(300), nullable=False),
     Column("role", String(12), nullable=False),
-    Column("department", String(80)))
+    Column("department", String(80)),
+    Column("must_change", Boolean))                      # signed in with a password someone else chose
 
 audit_log = Table(
     "audit_log", md,
@@ -199,10 +210,26 @@ sheet_edits = Table(                                     # inbox filled by the s
     "sheet_edits", md,
     Column("id", Integer, primary_key=True),
     Column("at", DateTime), Column("sheet", String(60)),
-    Column("room", String(40)), Column("day", String(3)), Column("hour", Integer),
+    Column("room", String(200)), Column("day", String(3)), Column("hour", Integer),
     Column("old_text", Text), Column("new_text", Text), Column("editor", String(120)),
     Column("status", String(12), default="pending"),     # pending|applied|rejected
     Column("note", Text))
+
+sheet_links = Table(                                     # workbooks the college keeps online
+    "sheet_links", md,
+    Column("kind", String(12), primary_key=True),        # cr | lab | load | faculty
+    Column("file_id", String(120), nullable=False),      # Google Drive file id
+    Column("name", String(200)), Column("version", String(80)),   # changes whenever the file does
+    Column("checked_at", DateTime), Column("changed_at", DateTime),
+    Column("status", String(12)), Column("note", Text),  # ok | error | review
+    Column("grid", Text),                                # last seen cells (JSON), to find what changed
+    Column("content", LargeBinary))                      # last seen file: the four sheets are read together
+
+versions = Table(                                        # every published timetable, for undo
+    "versions", md,
+    Column("id", Integer, primary_key=True),
+    Column("at", DateTime), Column("by_user", String(120)), Column("reason", String(200)),
+    Column("cells", Integer), Column("rows_json", Text))
 
 
 def schema_version():
@@ -212,9 +239,14 @@ def schema_version():
 
 def get_engine(url=None):
     url = url or os.environ.get("DATABASE_URL") or "sqlite:///college.db"
-    if url.startswith("postgres://"):                    # Supabase/Heroku style
-        url = "postgresql://" + url[len("postgres://"):]
+    url = url.strip().strip("'\"")
+    for start in ("postgres://", "postgresql://"):       # name the driver: SQLAlchemy 2.1 changed its default
+        if url.startswith(start):
+            url = "postgresql+psycopg2://" + url[len(start):]
     kw = {"pool_pre_ping": True}
+    if not url.startswith("sqlite"):                     # free Postgres plans allow few connections
+        kw.update(pool_size=3, max_overflow=2, pool_recycle=300,
+                  connect_args={"connect_timeout": 15})
     if url.startswith("sqlite"):
         kw["connect_args"] = {"check_same_thread": False, "timeout": 30}
     return create_engine(url, **kw)
@@ -232,6 +264,23 @@ def init_db(engine):
                 if col.name not in have:
                     typ = col.type.compile(dialect=engine.dialect)
                     c.execute(text(f'ALTER TABLE {t.name} ADD COLUMN "{col.name}" {typ}'))
+        if engine.dialect.name == "postgresql":          # columns that were too short in older versions
+            for table, col, typ in (("teacher_prefs", "unavailable_hours", "TEXT"),
+                                    ("sheet_edits", "room", "VARCHAR(200)")):
+                now = next(x["type"] for x in insp.get_columns(table) if x["name"] == col)
+                if getattr(now, "length", None) and (typ == "TEXT" or now.length < 200):
+                    c.execute(text(f"ALTER TABLE {table} ALTER COLUMN {col} TYPE {typ}"))
+    # The database itself refuses a teacher in two places, or a class in two places, in the same
+    # hour - as it already does for rooms - whatever code or person writes to it.
+    for name, sql in (
+            ("uq_teacher_hour", "placements (teacher_id, day, hour) where source in ('generated', 'manual')"),
+            ("uq_group_hour", "placements (group_id, day, hour) where source in ('generated', 'manual') "
+                              "and block is null")):
+        try:
+            with engine.begin() as c:
+                c.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS {name} ON {sql}"))
+        except Exception:                                # an old timetable that already has a clash
+            pass
 
 
 def q(engine, sql, **params):
@@ -250,7 +299,7 @@ def run(engine, sql, **params):
 
 def log(engine, user, action, detail=""):
     with engine.begin() as c:
-        c.execute(insert(audit_log).values(at=datetime.now(), user=user,
+        c.execute(insert(audit_log).values(at=now(), user=user,
                                            action=action, detail=str(detail)[:2000]))
 
 
@@ -265,6 +314,27 @@ def set_setting(engine, key, value):
         c.execute(insert(settings).values(key=key, value=str(value)))
 
 
+def insert_rows(c, table, rows, size=300):
+    """Insert many rows with a few statements. On a hosted database every statement is a round
+    trip, so one per row would make an import take minutes."""
+    for i in range(0, len(rows), size):
+        c.execute(insert(table).values(rows[i:i + size]))
+
+
+def insert_ids(c, table, rows):
+    """Like insert_rows, for a table with an `id`. -> the new ids, in the order of `rows`."""
+    if not rows:
+        return []
+    if c.dialect.name == "postgresql":
+        ids = sorted(c.execute(text(f"select nextval(pg_get_serial_sequence('{table.name}', 'id')) "
+                                    "from generate_series(1, :n)"), {"n": len(rows)}).scalars())
+    else:
+        top = c.execute(text(f"select coalesce(max(id), 0) from {table.name}")).scalar()
+        ids = list(range(top + 1, top + 1 + len(rows)))
+    insert_rows(c, table, [{**r, "id": i} for r, i in zip(rows, ids)])
+    return ids
+
+
 def replace_placements(engine, rows, source, clear_sources=None):
     """Swap in a new weekly timetable in ONE transaction: either all of it
     lands or none of it does. `clear_sources` are wiped first (defaults to
@@ -273,7 +343,7 @@ def replace_placements(engine, rows, source, clear_sources=None):
     with engine.begin() as c:
         c.execute(delete(placements).where(placements.c.source.in_(clear)))
         if rows:
-            c.execute(insert(placements), [{**r, "source": source} for r in rows])
+            insert_rows(c, placements, [{**r, "source": source} for r in rows])
 
 
 def room_ids(engine):
